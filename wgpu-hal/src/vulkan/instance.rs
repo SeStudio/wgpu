@@ -187,6 +187,9 @@ impl super::Swapchain {
             };
         };
 
+        if self.fence_pending {
+            let _ = unsafe { device.wait_for_fences(&[self.fence], false, 1_000_000_000) };
+        }
         unsafe { device.destroy_fence(self.fence, None) }
 
         // We cannot take this by value, as the function returns `self`.
@@ -1085,6 +1088,18 @@ impl crate::Surface for super::Surface {
             timeout_ns = u64::MAX;
         }
 
+        // An acquire fence must signal before it can be reset and used for another image.
+        if swapchain.fence_pending {
+            let raw = &swapchain.device.raw;
+            match unsafe { raw.wait_for_fences(&[swapchain.fence], false, timeout_ns) } {
+                Err(vk::Result::TIMEOUT) => return Ok(None),
+                other => other.map_err(super::map_host_device_oom_and_lost_err)?,
+            }
+            unsafe { raw.reset_fences(&[swapchain.fence]) }
+                .map_err(super::map_host_device_oom_and_lost_err)?;
+            swapchain.fence_pending = false;
+        }
+
         let acquire_semaphore_arc = swapchain.get_acquire_semaphore();
         // Nothing should be using this, so we don't block, but panic if we fail to lock.
         let acquire_semaphore_guard = acquire_semaphore_arc
@@ -1152,18 +1167,17 @@ impl crate::Surface for super::Surface {
         // On other platforms, this wait may serve to slightly decrease frame
         // latency, depending on how the platform implements waiting within
         // acquire.
+        // If this pacing wait times out, the GPU still waits on the acquire semaphore.
+        // Return the acquired image and defer the fence reset until the next acquire.
         unsafe {
-            swapchain
-                .device
-                .raw
-                .wait_for_fences(&[swapchain.fence], false, timeout_ns)
-                .map_err(super::map_host_device_oom_and_lost_err)?;
-
-            swapchain
-                .device
-                .raw
-                .reset_fences(&[swapchain.fence])
-                .map_err(super::map_host_device_oom_and_lost_err)?;
+            let raw = &swapchain.device.raw;
+            match raw.wait_for_fences(&[swapchain.fence], false, timeout_ns) {
+                Ok(()) => raw
+                    .reset_fences(&[swapchain.fence])
+                    .map_err(super::map_host_device_oom_and_lost_err)?,
+                Err(vk::Result::TIMEOUT) => swapchain.fence_pending = true,
+                Err(other) => return Err(super::map_host_device_oom_and_lost_err(other).into()),
+            }
         }
 
         drop(acquire_semaphore_guard);

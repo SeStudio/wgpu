@@ -389,6 +389,8 @@ struct Swapchain {
     images: Vec<vk::Image>,
     /// Fence used to wait on the acquired image.
     fence: vk::Fence,
+    /// The previous image was returned before its acquire fence signaled.
+    fence_pending: bool,
     config: crate::SurfaceConfiguration,
 
     /// Semaphores used between image acquisition and the first submission

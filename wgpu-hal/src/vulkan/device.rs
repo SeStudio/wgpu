@@ -605,6 +605,7 @@ impl super::Device {
             device: Arc::clone(&self.shared),
             images,
             fence,
+            fence_pending: false,
             config: config.clone(),
             acquire_semaphores,
             next_acquire_index: 0,
