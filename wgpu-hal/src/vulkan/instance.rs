@@ -1104,11 +1104,13 @@ impl crate::Surface for super::Surface {
         // thus waited for `locked_swapchain_semaphores.acquire`, wait for all
         // of them to finish, thus ensuring that it's okay to pass `acquire` to
         // `vkAcquireNextImageKHR` again.
-        swapchain.device.wait_for_fence(
+        if !swapchain.device.wait_for_fence(
             fence,
             acquire_semaphore_guard.previously_used_submission_index,
             timeout_ns,
-        )?;
+        )? {
+            return Ok(None);
+        }
 
         // will block if no image is available
         let (index, suboptimal) = match unsafe {
