@@ -35,6 +35,9 @@ targets = [
 ignored = ["cfg_aliases"]
 
 [lints.rust]
+mismatched_lifetime_syntaxes = "allow"
+unused_assignments = "allow"
+future_incompatible = { level = "allow", priority = -1 }
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(web_sys_unstable_apis)', # web-sys uses this
 ] }
