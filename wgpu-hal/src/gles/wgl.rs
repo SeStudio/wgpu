@@ -567,6 +567,7 @@ impl crate::Instance for Instance {
             presentable: true,
             swapchain: RwLock::new(None),
             srgb_capable: self.srgb_capable,
+            dc: Mutex::new(None),
         })
     }
 
@@ -659,19 +660,19 @@ pub struct Surface {
     pub(super) presentable: bool,
     swapchain: RwLock<Option<Swapchain>>,
     srgb_capable: bool,
+    // Some overlays cache presentation state by HDC. Keep the handle stable across frames.
+    dc: Mutex<Option<DeviceContextHandle>>,
 }
 
 unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
 
 impl Surface {
-    pub(super) unsafe fn present(
-        &self,
-        _suf_texture: super::Texture,
-        context: &AdapterContext,
-    ) -> Result<(), crate::SurfaceError> {
-        let swapchain = self.swapchain.read();
-        let sc = swapchain.as_ref().unwrap();
+    fn window_dc(&self) -> Result<Gdi::HDC, crate::SurfaceError> {
+        let mut held = self.dc.lock();
+        if let Some(dc) = held.as_ref() {
+            return Ok(dc.device);
+        }
         let dc = unsafe { Gdi::GetDC(self.window) };
         if dc.is_invalid() {
             log::error!(
@@ -682,12 +683,23 @@ impl Surface {
                 "unable to get the device context from window",
             ));
         }
-        let dc = DeviceContextHandle {
+        *held = Some(DeviceContextHandle {
             device: dc,
             window: self.window,
-        };
+        });
+        Ok(dc)
+    }
 
-        let gl = context.lock_with_dc(dc.device).map_err(|e| {
+    pub(super) unsafe fn present(
+        &self,
+        _suf_texture: super::Texture,
+        context: &AdapterContext,
+    ) -> Result<(), crate::SurfaceError> {
+        let swapchain = self.swapchain.read();
+        let sc = swapchain.as_ref().unwrap();
+        let dc = self.window_dc()?;
+
+        let gl = context.lock_with_dc(dc).map_err(|e| {
             log::error!("unable to make the OpenGL context current for surface: {e}",);
             crate::SurfaceError::Other("unable to make the OpenGL context current for surface")
         })?;
@@ -726,7 +738,7 @@ impl Surface {
         unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, None) };
         unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None) };
 
-        if let Err(e) = unsafe { OpenGL::SwapBuffers(dc.device) } {
+        if let Err(e) = unsafe { OpenGL::SwapBuffers(dc) } {
             log::error!("unable to swap buffers: {e}");
             return Err(crate::SurfaceError::Other("unable to swap buffers"));
         }
@@ -750,22 +762,9 @@ impl crate::Surface for Surface {
         // Remove the old configuration.
         unsafe { self.unconfigure(device) };
 
-        let dc = unsafe { Gdi::GetDC(self.window) };
-        if dc.is_invalid() {
-            log::error!(
-                "unable to get the device context from window: {}",
-                Error::from_win32()
-            );
-            return Err(crate::SurfaceError::Other(
-                "unable to get the device context from window",
-            ));
-        }
-        let dc = DeviceContextHandle {
-            device: dc,
-            window: self.window,
-        };
+        let dc = self.window_dc()?;
 
-        if let Err(e) = unsafe { setup_pixel_format(dc.device) } {
+        if let Err(e) = unsafe { setup_pixel_format(dc) } {
             log::error!("unable to setup surface pixel format: {e}",);
             return Err(crate::SurfaceError::Other(
                 "unable to setup surface pixel format",
@@ -773,7 +772,7 @@ impl crate::Surface for Surface {
         }
 
         let format_desc = device.shared.describe_texture_format(config.format);
-        let gl = &device.shared.context.lock_with_dc(dc.device).map_err(|e| {
+        let gl = &device.shared.context.lock_with_dc(dc).map_err(|e| {
             log::error!("unable to make the OpenGL context current for surface: {e}",);
             crate::SurfaceError::Other("unable to make the OpenGL context current for surface")
         })?;
@@ -810,7 +809,7 @@ impl crate::Surface for Surface {
 
         // Setup presentation mode
         let extra = Wgl::load_with(|name| load_gl_func(name, None));
-        let extensions = get_extensions(&extra, dc.device);
+        let extensions = get_extensions(&extra, dc);
         if !(extensions.contains("WGL_EXT_swap_control") && extra.SwapIntervalEXT.is_loaded()) {
             log::error!("WGL_EXT_swap_control is unsupported");
             return Err(crate::SurfaceError::Other(
