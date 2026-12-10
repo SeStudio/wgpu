@@ -187,4 +187,7 @@ extern "C" fn dealloc(this: &Object, _cmd: Sel) {
             unsafe { msg_send![class!(NSString), stringWithUTF8String: BOUNDS.as_ptr()] };
         let _: () = unsafe { msg_send![root_layer, removeObserver: this forKeyPath: key_path] };
     }
+
+    // SAFETY: CAMetalLayer is the immediate superclass. This must be the last use of `this`.
+    let _: () = unsafe { msg_send![super(this, class!(CAMetalLayer)), dealloc] };
 }
