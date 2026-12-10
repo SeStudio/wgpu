@@ -69,10 +69,21 @@ impl super::Temp {
     }
 }
 
+impl super::CommandEncoder {
+    // Dropping the resource alone leaves its range reserved in the heap allocator.
+    fn free_intermediate_copy_bufs(&mut self) {
+        for buf in mem::take(&mut self.intermediate_copy_bufs) {
+            super::suballocation::DeviceAllocationContext::from(&*self)
+                .free_resource(buf.resource, buf.allocation);
+        }
+    }
+}
+
 impl Drop for super::CommandEncoder {
     fn drop(&mut self) {
         use crate::CommandEncoder;
         unsafe { self.discard_encoding() }
+        self.free_intermediate_copy_bufs();
 
         let mut rtv_pool = self.rtv_pool.lock();
         for handle in self.temp_rtv_handles.drain(..) {
@@ -438,7 +449,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         Ok(super::CommandBuffer { raw })
     }
     unsafe fn reset_all<I: Iterator<Item = super::CommandBuffer>>(&mut self, command_buffers: I) {
-        self.intermediate_copy_bufs.clear();
+        self.free_intermediate_copy_bufs();
         for cmd_buf in command_buffers {
             self.free_lists.push(cmd_buf.raw);
         }
